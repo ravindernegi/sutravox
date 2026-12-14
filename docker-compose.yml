@@ -1,0 +1,45 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: sutravox_postgres
+    environment:
+      POSTGRES_USER: sutra_user
+      POSTGRES_PASSWORD: sutra_password
+      POSTGRES_DB: sutravox_db
+    ports:
+      - "5432:5432"
+    command: postgres -c shared_buffers=128MB -c work_mem=4MB -c max_connections=30
+    mem_limit: 512m
+    volumes:
+      - sutra_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sutra_user -d sutravox_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: sutravox_redis
+    command: redis-server --maxmemory 96mb --maxmemory-policy allkeys-lru
+    ports:
+      - "6379:6379"
+    mem_limit: 128m
+
+  local_aws:
+    image: floci/floci:latest-compat
+    container_name: sutravox_aws
+    ports:
+      - "4566:4566"
+    mem_limit: 384m
+    environment:
+      - AWS_DEFAULT_REGION=ap-south-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+    volumes:
+      - "/var/run/docker.sock:/var/run/docker.sock"
+      - "./infra/init-aws.sh:/etc/localstack/init/ready.d/init-aws.sh"
+      - "./infra/lambda_worker:/opt/code/lambda_worker"
+
+volumes:
+  sutra_pgdata:

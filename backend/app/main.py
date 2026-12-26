@@ -9,6 +9,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from app.core.security import SECRET_KEY, TenantContext, get_current_tenant, require_roles
+from sqlalchemy.orm import Session
+from app.db.session import get_db
+from app.rag.retriever import hybrid_search
 
 load_dotenv(dotenv_path="../.env")
 
@@ -90,3 +93,29 @@ def trigger_post_call_refund(
     }
     res = sqs.send_message(QueueUrl=QUEUE_URL, MessageBody=json.dumps(msg))
     return {"status": "QUEUED_TO_SQS", "sqs_message_id": res["MessageId"], "idempotency_key": idem_key}
+
+class RagSearchRequest(BaseModel):
+    query: str
+    top_k: int = 3
+
+@app.post("/rag/search")
+def search_knowledge_base(
+    req: RagSearchRequest,
+    ctx: TenantContext = Depends(get_current_tenant),
+    db: Session = Depends(get_db),
+):
+    """JWT-scoped Hybrid RAG search (pgvector + tsvector merged via RRF)."""
+    results = hybrid_search(
+        db=db,
+        tenant_id=ctx.tenant_id,
+        user_role=ctx.role,
+        query_text=req.query,
+        top_k=req.top_k,
+    )
+    return {
+        "tenant_id": ctx.tenant_id,
+        "role": ctx.role,
+        "query": req.query,
+        "count": len(results),
+        "results": results,
+    }    

@@ -12,6 +12,8 @@ from app.core.security import SECRET_KEY, TenantContext, get_current_tenant, req
 from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.rag.retriever import hybrid_search
+from langgraph.types import Command
+from app.agent.graph import sutravox_agent
 
 load_dotenv(dotenv_path="../.env")
 
@@ -118,4 +120,65 @@ def search_knowledge_base(
         "query": req.query,
         "count": len(results),
         "results": results,
+    }
+
+
+class AgentRunRequest(BaseModel):
+    thread_id: str
+    query: str
+    order_id: str | None = None
+    requested_refund_usd: float | None = None
+
+
+class AgentResumeRequest(BaseModel):
+    thread_id: str
+    approved: bool
+
+
+@app.post("/agent/run")
+def run_agent(
+    req: AgentRunRequest,
+    ctx: TenantContext = Depends(get_current_tenant),
+):
+    """Runs stateful LangGraph workflow with Postgres checkpointing and HITL interrupts."""
+    config = {"configurable": {"thread_id": f"{ctx.tenant_id}:{req.thread_id}"}}
+    result = sutravox_agent.invoke(
+        {
+            "thread_id": req.thread_id,
+            "tenant_id": ctx.tenant_id,
+            "user_role": ctx.role,
+            "user_query": req.query,
+            "order_id": req.order_id,
+            "requested_refund_usd": req.requested_refund_usd,
+        },
+        config=config,
+    )
+    if "__interrupt__" in result:
+        return {
+            "status": "PAUSED_FOR_HITL",
+            "thread_id": req.thread_id,
+            "interrupt": [i.value for i in result["__interrupt__"]],
+        }
+    return {
+        "status": "COMPLETED",
+        "model_tier": result.get("model_tier"),
+        "final_answer": result.get("final_answer"),
+        "gen_ui_card": result.get("gen_ui_card"),
+        "action_result": result.get("action_result"),
+    }
+
+
+@app.post("/agent/resume")
+def resume_agent(
+    req: AgentResumeRequest,
+    ctx: TenantContext = Depends(require_roles(["billing_admin"])),
+):
+    """Resumes a paused LangGraph checkpoint after billing_admin approval/rejection."""
+    config = {"configurable": {"thread_id": f"{ctx.tenant_id}:{req.thread_id}"}}
+    result = sutravox_agent.invoke(Command(resume={"approved": req.approved}), config=config)
+    return {
+        "status": "RESUMED_AND_COMPLETED",
+        "final_answer": result.get("final_answer"),
+        "gen_ui_card": result.get("gen_ui_card"),
+        "action_result": result.get("action_result"),
     }    
